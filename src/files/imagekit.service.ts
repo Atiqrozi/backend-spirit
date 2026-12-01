@@ -1,5 +1,6 @@
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import ImageKitPackage = require('imagekit');
+import { randomUUID } from 'node:crypto';
 
 type ImageKitConstructor = new (options: {
   publicKey?: string;
@@ -27,6 +28,18 @@ export class ImageKitService {
 
   upload(file: Buffer, fileName: string, folder: string, privateFile = false): Promise<any> {
     return this.client().upload({ file, fileName, folder, useUniqueFileName: true, ...(privateFile ? { isPrivateFile: true } : {}) });
+  }
+
+  createBrowserUploadCredentials(count: number) {
+    const client = this.client();
+    const publicKey = process.env.IMAGEKIT_PUBLIC_KEY!;
+    const folder = '/spi/reference-documents/batch';
+    const credentials = Array.from({ length: count }, () => {
+      const token = randomUUID();
+      const expire = Math.floor(Date.now() / 1000) + 30 * 60;
+      return { ...client.getAuthenticationParameters(token, expire), token, expire };
+    });
+    return { publicKey, folder, credentials };
   }
 
   delete(fileId: string): Promise<any> {

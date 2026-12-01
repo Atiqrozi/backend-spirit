@@ -7,6 +7,7 @@ import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
 import { Role } from '../common/roles';
 import { DocumentProcessingService } from './documents.service';
+import { ImageKitService } from '../files/imagekit.service';
 
 class DocumentDto { @IsString() title: string; @IsOptional() @IsString() number?: string; @IsOptional() @IsString() category?: string; @IsOptional() @IsString() description?: string; }
 
@@ -15,10 +16,28 @@ class DocumentDto { @IsString() title: string; @IsOptional() @IsString() number?
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('documents')
 export class DocumentsController {
-  constructor(private readonly service: DocumentProcessingService) {}
+  constructor(private readonly service: DocumentProcessingService, private readonly files: ImageKitService) {}
 
   @Get() list(@Query() query: any) { return this.service.list(query); }
   @Post() @Roles(Role.ADMIN_SPI) create(@Body() dto: DocumentDto, @Req() req: any) { return this.service.create(dto, req.user); }
+
+  // Files go directly from browser to ImageKit so Vercel's function body-size limit
+  // does not constrain a batch. The private key is used only to sign short-lived credentials.
+  @Post('upload-auth/batch')
+  @Roles(Role.ADMIN_SPI)
+  uploadBatchCredentials(@Body() body: { count?: number }) {
+    const count = Number(body?.count);
+    if (!Number.isInteger(count) || count < 1 || count > 10) throw new BadRequestException('Pilih 1 sampai 10 file untuk diunggah');
+    return this.files.createBrowserUploadCredentials(count);
+  }
+
+  @Post('batch')
+  @Roles(Role.ADMIN_SPI)
+  registerBatch(@Body() body: { category?: string; files?: any[] }, @Req() req: any) {
+    if (!Array.isArray(body?.files) || body.files.length < 1 || body.files.length > 10) throw new BadRequestException('Batch harus berisi 1 sampai 10 file');
+    if (!['SPO', 'PERMENKES', 'POLICY', 'OTHER'].includes(String(body.category || 'SPO'))) throw new BadRequestException('Kategori dokumen tidak valid');
+    return this.service.registerUploadedBatch(body.files, String(body.category || 'SPO'), req.user);
+  }
   @Get(':id/versions') versions(@Param('id') id: string) { return this.service.listVersions(id); }
   @Get(':id') getStatus(@Param('id') id: string) { return this.service.status(id); }
   @Get(':id/process-status') processStatus(@Param('id') id: string) { return this.service.status(id); }

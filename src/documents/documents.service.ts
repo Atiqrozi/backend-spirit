@@ -7,6 +7,10 @@ import { ImageKitService } from '../files/imagekit.service';
 import { VectorStoreService } from '../vector-store/vector-store.service';
 import { TextChunkerService } from './text-chunker.service';
 
+const MAX_REFERENCE_FILE_BYTES = Number(process.env.MAX_UPLOAD_BYTES || 20971520);
+const ALLOWED_REFERENCE_MIME_TYPES = new Set(['application/pdf', 'image/png', 'image/jpeg']);
+const BATCH_UPLOAD_FOLDER = '/spi/reference-documents/batch/';
+
 @Injectable()
 export class DocumentProcessingService {
   constructor(
@@ -34,6 +38,48 @@ export class DocumentProcessingService {
   }
 
   create(dto: any, user: any) { return this.documents.create({ data: dto, createdBy: user.sub, status: 'DRAFT' }); }
+
+  async registerUploadedBatch(files: any[], category: string, user: any) {
+    const items: any[] = [];
+    for (const file of files) {
+      const fileName = String(file?.fileName || '').trim();
+      const filePath = String(file?.filePath || '').trim();
+      const fileId = String(file?.fileId || '').trim();
+      const mimeType = String(file?.mimeType || '').trim();
+      const sizeBytes = Number(file?.sizeBytes);
+      if (!fileName || !fileId || !filePath.startsWith(BATCH_UPLOAD_FOLDER) || !ALLOWED_REFERENCE_MIME_TYPES.has(mimeType) || !Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > MAX_REFERENCE_FILE_BYTES || typeof file?.url !== 'string') {
+        items.push({ fileName: fileName || 'File tidak dikenal', success: false, error: 'Metadata file tidak valid atau file melampaui batas 20 MB.' });
+        continue;
+      }
+      let document: any;
+      try {
+        const title = this.titleFromFileName(fileName);
+        document = await this.documents.create({ data: { title, category }, createdBy: user.sub, status: 'DRAFT' });
+        const versionId = new Types.ObjectId();
+        const version: any = await this.versions.create({
+          _id: versionId, documentId: String(document._id), version: 1, createdBy: user.sub, status: 'PROCESSING',
+          data: { category, file: { provider: 'imagekit', fileId, filePath, url: file.url, fileName, mimeType, sizeBytes, uploadedBy: user.sub, uploadedAt: new Date(), status: 'UPLOADED' } },
+        });
+        await this.queue.add('extract', { entityType: 'REFERENCE_DOCUMENT', documentId: String(document._id), versionId: String(version._id) }, {
+          jobId: `reference-extract-${version._id}`, attempts: 3, backoff: { type: 'exponential', delay: 3000 }, removeOnComplete: 100, removeOnFail: 500,
+        });
+        items.push({ fileName, success: true, documentId: String(document._id), versionId: String(version._id), title, status: 'PROCESSING' });
+      } catch (error) {
+        if (document?._id) {
+          await this.versions.deleteMany({ documentId: String(document._id) }).catch(() => undefined);
+          await this.documents.deleteOne({ _id: document._id }).catch(() => undefined);
+        }
+        await this.files.delete(fileId).catch(() => undefined);
+        items.push({ fileName, success: false, error: error instanceof Error ? error.message.slice(0, 240) : 'Gagal mendaftarkan file.' });
+      }
+    }
+    return { total: files.length, succeeded: items.filter((item) => item.success).length, failed: items.filter((item) => !item.success).length, items };
+  }
+
+  private titleFromFileName(fileName: string) {
+    const baseName = fileName.replace(/\\/g, '/').split('/').pop() || fileName;
+    return baseName.replace(/\.[^.]+$/, '').trim() || baseName;
+  }
 
   async addVersion(id: string, file: Express.Multer.File, dto: any, user: any) {
     const parent = await this.documents.findById(id);
