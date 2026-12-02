@@ -1,0 +1,12 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "src/main.ts": {
+      "includeFiles": [
+        "node_modules/pdf-raster/**",
+        "node_modules/pdf-raster-linux-x64-gnu/**",
+        "node_modules/pdf-raster-linux-arm64-gnu/**"
+      ]
+    }
+  }
+}
